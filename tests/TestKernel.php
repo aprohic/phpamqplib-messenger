@@ -8,6 +8,7 @@ use Jwage\PhpAmqpLibMessengerBundle\Middleware\DeduplicationPluginMiddleware;
 use Jwage\PhpAmqpLibMessengerBundle\PhpAmqpLibMessengerBundle;
 use Jwage\PhpAmqpLibMessengerBundle\Tests\Message\ConfirmMessage;
 use Jwage\PhpAmqpLibMessengerBundle\Tests\Message\TransactionMessage;
+use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Component\Config\Loader\LoaderInterface;
@@ -16,12 +17,17 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpKernel\Kernel;
 
 use function dirname;
+use function sys_get_temp_dir;
 
 class TestKernel extends Kernel implements CompilerPassInterface
 {
     use MicroKernelTrait;
 
-    /** @inheritDoc */
+    /**
+     * @return iterable<object>
+     *
+     * @psalm-suppress LessSpecificImplementedReturnType
+     */
     public function registerBundles(): iterable
     {
         return [
@@ -39,7 +45,7 @@ class TestKernel extends Kernel implements CompilerPassInterface
         $loader->load(static function (ContainerBuilder $container): void {
             $container->setParameter(
                 'env(MESSENGER_TRANSPORT_PHPAMQPLIB_DSN)',
-                'phpamqplib://guest:guest@127.0.0.1/%2f/messages',
+                'phpamqplib://guest:guest@127.0.0.1:5673/%2f/messages',
             );
 
             $container->loadFromExtension('framework', [
@@ -87,6 +93,52 @@ class TestKernel extends Kernel implements CompilerPassInterface
                                 ],
                             ],
                         ],
+                        'with_fetch_size' => [
+                            'dsn' => '%env(MESSENGER_TRANSPORT_PHPAMQPLIB_DSN)%',
+                            'options' => [
+                                'transactions_enabled' => false,
+                                'confirm_enabled' => true,
+                                'fetch_size' => 2,
+                                'wait_timeout' => 0.10, // lower wait_timeout for tests
+                                'exchange' => ['name' => 'test_fetch_size_exchange'],
+                                'queues' => [
+                                    'test_fetch_size_queue' => ['prefetch_count' => 5],
+                                ],
+                            ],
+                        ],
+                        'with_multiple_queues' => [
+                            'dsn' => '%env(MESSENGER_TRANSPORT_PHPAMQPLIB_DSN)%',
+                            'options' => [
+                                'transactions_enabled' => false,
+                                'confirm_enabled' => true,
+                                'wait_timeout' => 0.10, // lower wait_timeout for tests
+                                'exchange' => [
+                                    'name' => 'test_multiple_queues_exchange',
+                                    'type' => 'direct',
+                                ],
+                                'queues' => [
+                                    'test_multiple_queues_order' => [
+                                        'binding_keys' => ['order'],
+                                    ],
+                                    'test_multiple_queues_quote' => [
+                                        'binding_keys' => ['quote'],
+                                    ],
+                                ],
+                            ],
+                        ],
+                        'with_no_ack' => [
+                            'dsn' => '%env(MESSENGER_TRANSPORT_PHPAMQPLIB_DSN)%',
+                            'options' => [
+                                'transactions_enabled' => false,
+                                'confirm_enabled' => true,
+                                'no_ack' => true,
+                                'wait_timeout' => 0.10, // lower wait_timeout for tests
+                                'exchange' => ['name' => 'test_no_ack_exchange'],
+                                'queues' => [
+                                    'test_no_ack_queue' => [],
+                                ],
+                            ],
+                        ],
                     ],
                     'routing' => [
                         ConfirmMessage::class => 'with_confirms',
@@ -94,6 +146,14 @@ class TestKernel extends Kernel implements CompilerPassInterface
                     ],
                 ],
             ]);
+
+            $container->setParameter('env(TEST_FUNCTIONAL_LOG)', sys_get_temp_dir() . '/phpamqplib-functional.ndjson');
+
+            $container->register('logger', FileLogger::class)
+                ->setArgument('$file', '%env(TEST_FUNCTIONAL_LOG)%')
+                ->setPublic(true);
+            $container->setAlias(LoggerInterface::class, 'logger')
+                ->setPublic(true);
         });
     }
 

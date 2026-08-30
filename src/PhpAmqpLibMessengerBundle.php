@@ -4,18 +4,18 @@ declare(strict_types=1);
 
 namespace Jwage\PhpAmqpLibMessengerBundle;
 
-use Jwage\PhpAmqpLibMessengerBundle\DependencyInjection\PhpAmqpLibMessengerCompilerPass;
+use Jwage\PhpAmqpLibMessengerBundle\Compat\BundleBase;
+use Jwage\PhpAmqpLibMessengerBundle\DependencyInjection\PhpAmqpLibMessengerExtension;
 use Override;
-use Symfony\Component\DependencyInjection\ContainerBuilder;
-use Symfony\Component\HttpKernel\Bundle\Bundle;
+use Symfony\Component\DependencyInjection\Extension\ExtensionInterface;
 
-class PhpAmqpLibMessengerBundle extends Bundle
+class PhpAmqpLibMessengerBundle extends BundleBase
 {
-    #[Override]
-    public function build(ContainerBuilder $container): void
-    {
-        parent::build($container);
+    private PhpAmqpLibMessengerExtension|null $bundleExtension = null;
 
-        $container->addCompilerPass(new PhpAmqpLibMessengerCompilerPass());
+    #[Override]
+    public function getContainerExtension(): ExtensionInterface|null
+    {
+        return $this->bundleExtension ??= new PhpAmqpLibMessengerExtension();
     }
 }

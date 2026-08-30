@@ -16,11 +16,15 @@ use function usleep;
 
 class Retry
 {
+    public const int DEFAULT_RETRIES = 3;
+
+    public const int DEFAULT_WAIT_TIME = 1000;
+
     /** @var positive-int|0 $defaultRetries */
-    public static int $defaultRetries = 10;
+    public static int $defaultRetries = self::DEFAULT_RETRIES;
 
     /** @var positive-int|0 $defaultWaitTime */
-    public static int $defaultWaitTime = 2000;
+    public static int $defaultWaitTime = self::DEFAULT_WAIT_TIME;
 
     public static bool $defaultJitter = true;
 
@@ -56,7 +60,7 @@ class Retry
     }
 
     /** @param array<class-string>|class-string $catch */
-    public function catch(array|string $catch): self
+    public function catch(array|string $catch): static
     {
         if (! is_array($catch)) {
             $catch = [$catch];
@@ -68,7 +72,7 @@ class Retry
     }
 
     /** @param array<class-string>|class-string $except */
-    public function except(array|string $except): self
+    public function except(array|string $except): static
     {
         if (! is_array($except)) {
             $except = [$except];
@@ -79,14 +83,14 @@ class Retry
         return $this;
     }
 
-    public function setLogger(LoggerInterface|null $logger): self
+    public function setLogger(LoggerInterface|null $logger): static
     {
         $this->logger = $logger;
 
         return $this;
     }
 
-    public function beforeRetry(Closure $beforeRetry): self
+    public function beforeRetry(Closure $beforeRetry): static
     {
         $this->beforeRetry = $beforeRetry;
 
@@ -132,7 +136,7 @@ class Retry
 
             $this->retries--;
 
-            usleep($this->getTimeToWait() * 1000);
+            $this->sleep($this->getTimeToWait() * 1000);
 
             $this->isRetry = true;
 
@@ -152,12 +156,15 @@ class Retry
         return $this->waitTime;
     }
 
+    protected function sleep(int $microseconds): void
+    {
+        usleep($microseconds);
+    }
+
     private function isExceptionToCatch(Throwable $e): bool
     {
-        if ($this->catch === []) {
-            return true;
-        }
-
+        // An empty catch list means catch nothing. The constructor default remains
+        // [Throwable::class]; RetryFactory always passes an explicit non-empty list.
         foreach ($this->catch as $exceptionClass) {
             if ($e instanceof $exceptionClass) {
                 if ($this->except !== []) {

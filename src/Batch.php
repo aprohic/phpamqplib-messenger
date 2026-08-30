@@ -38,7 +38,8 @@ class Batch implements MessageBusInterface
     #[Override]
     public function dispatch(object $message, array $stamps = []): Envelope
     {
-        $envelope = Envelope::wrap($message)
+        /** @psalm-suppress ArgumentTypeCoercion */
+        $envelope = Envelope::wrap($message, $stamps)
             ->with(new DeferrableStamp($this->batchSize));
 
         $envelope = $this->wrappedBus->dispatch($envelope);

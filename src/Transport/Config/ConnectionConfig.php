@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Jwage\PhpAmqpLibMessengerBundle\Transport\Config;
 
 use InvalidArgumentException;
+use Jwage\PhpAmqpLibMessengerBundle\Retry;
 use PhpAmqpLib\Connection\AMQPConnectionConfig;
 use SensitiveParameter;
 
@@ -20,6 +21,10 @@ readonly class ConnectionConfig
     public const int DEFAULT_WAIT_TIMEOUT = 1;
 
     public const int DEFAULT_CONFIRM_TIMEOUT = 3;
+
+    public const int DEFAULT_RETRIES = Retry::DEFAULT_RETRIES;
+
+    public const int DEFAULT_RETRY_WAIT_TIME = Retry::DEFAULT_WAIT_TIME;
 
     private const array AVAILABLE_OPTIONS = [
         'auto_setup',
@@ -38,11 +43,17 @@ readonly class ConnectionConfig
         'rpc_timeout',
         'heartbeat',
         'keepalive',
+        'keepalive_enabled',
         'prefetch_count',
+        'fetch_size',
         'wait_timeout',
+        'no_ack',
         'confirm_enabled',
         'confirm_timeout',
         'transactions_enabled',
+        'retries_enabled',
+        'retries',
+        'retry_wait_time',
         'ssl',
         'exchange',
         'delay',
@@ -80,15 +91,27 @@ readonly class ConnectionConfig
 
     public bool $keepalive;
 
+    public bool $keepaliveEnabled;
+
     public int $prefetchCount;
 
     public int|float|null $waitTimeout;
+
+    public bool $noAck;
 
     public bool $confirmEnabled;
 
     public int|float $confirmTimeout;
 
     public bool $transactionsEnabled;
+
+    public bool $retriesEnabled;
+
+    /** @var positive-int|0 */
+    public int $retries;
+
+    /** @var positive-int|0 */
+    public int $retryWaitTime;
 
     public ExchangeConfig $exchange;
 
@@ -121,23 +144,42 @@ readonly class ConnectionConfig
         float|null $rpcTimeout = null,
         int|null $heartbeat = null,
         bool|null $keepalive = null,
+        bool|null $keepaliveEnabled = null,
         int|null $prefetchCount = null,
         int|float|null $waitTimeout = null,
+        bool|null $noAck = null,
         bool|null $confirmEnabled = null,
         int|float|null $confirmTimeout = null,
         bool|null $transactionsEnabled = null,
+        bool|null $retriesEnabled = null,
+        int|null $retries = null,
+        int|null $retryWaitTime = null,
         public SslConfig|null $ssl = null,
         ExchangeConfig|null $exchange = null,
         DelayConfig|null $delay = null,
         array|null $queues = null,
         string|null $connectionName = null,
+        // Default for get() when $fetchSize is omitted; ignored when the Worker passes one.
+        public int|null $fetchSize = null,
     ) {
         if ($waitTimeout === 0 || $waitTimeout === 0.0) {
             throw new InvalidArgumentException('Connection wait timeout cannot be zero. This will cause the consumer to wait forever and block the messenger worker loop.');
         }
 
+        if ($fetchSize !== null && $fetchSize < 1) {
+            throw new InvalidArgumentException('Connection fetch size must be greater than zero. This limits how many messages get() yields before returning control to the messenger worker loop.');
+        }
+
         if ($transactionsEnabled && $confirmEnabled) {
             throw new InvalidArgumentException('Transactions and confirms cannot be enabled at the same time. You must choose one.');
+        }
+
+        if ($retries !== null && $retries < 0) {
+            throw new InvalidArgumentException('Connection retries cannot be negative.');
+        }
+
+        if ($retryWaitTime !== null && $retryWaitTime < 0) {
+            throw new InvalidArgumentException('Connection retry wait time cannot be negative.');
         }
 
         $this->autoSetup           = $autoSetup ?? true;
@@ -155,11 +197,16 @@ readonly class ConnectionConfig
         $this->rpcTimeout          = $rpcTimeout ?? 3.0;
         $this->heartbeat           = $heartbeat ?? 0;
         $this->keepalive           = $keepalive ?? true;
+        $this->keepaliveEnabled    = $keepaliveEnabled ?? false;
         $this->prefetchCount       = $prefetchCount ?? self::DEFAULT_PREFETCH_COUNT;
         $this->waitTimeout         = $waitTimeout ?? self::DEFAULT_WAIT_TIMEOUT;
+        $this->noAck               = $noAck ?? false;
         $this->confirmEnabled      = $confirmEnabled ?? true;
         $this->confirmTimeout      = $confirmTimeout ?? self::DEFAULT_CONFIRM_TIMEOUT;
         $this->transactionsEnabled = $transactionsEnabled ?? false;
+        $this->retriesEnabled      = $retriesEnabled ?? true;
+        $this->retries             = $retries ?? self::DEFAULT_RETRIES;
+        $this->retryWaitTime       = $retryWaitTime ?? self::DEFAULT_RETRY_WAIT_TIME;
         $this->exchange            = $exchange ?? new ExchangeConfig();
         $this->delay               = $delay ?? new DelayConfig();
         $this->queues              = self::indexByQueueName($queues ?? []);
@@ -184,11 +231,17 @@ readonly class ConnectionConfig
      *     rpc_timeout?: float|mixed,
      *     heartbeat?: int|mixed,
      *     keepalive?: bool|mixed,
+     *     keepalive_enabled?: bool|mixed,
      *     prefetch_count?: int|mixed,
+     *     fetch_size?: int|mixed,
      *     wait_timeout?: int|float|mixed,
+     *     no_ack?: bool|mixed,
      *     confirm_enabled?: bool|mixed,
      *     confirm_timeout?: int|float|mixed,
      *     transactions_enabled?: bool|mixed,
+     *     retries_enabled?: bool|mixed,
+     *     retries?: int|mixed,
+     *     retry_wait_time?: int|mixed,
      *     ssl?: array{
      *         cafile?: string|null,
      *         capath?: string|null,
@@ -221,11 +274,13 @@ readonly class ConnectionConfig
      *             arguments?: array<string, mixed>,
      *         },
      *         queue_name_pattern?: string,
+     *         durable?: bool|mixed,
      *     },
      *     queues?: array<int|string, array{
      *         name?: string,
      *         prefetch_count?: int|mixed,
      *         wait_timeout?: int|float|mixed,
+     *         no_ack?: bool|mixed,
      *         passive?: bool|mixed,
      *         durable?: bool|mixed,
      *         exclusive?: bool|mixed,
@@ -247,12 +302,14 @@ readonly class ConnectionConfig
 
         $prefetchCount = ConfigHelper::getInt($connectionConfig, 'prefetch_count');
         $waitTimeout   = ConfigHelper::getFloat($connectionConfig, 'wait_timeout');
+        $noAck         = ConfigHelper::getBool($connectionConfig, 'no_ack');
 
         /**
          * @var array<int|string, array{
          *     name?: string,
          *     prefetch_count?: int|mixed,
          *     wait_timeout?: int|float|mixed,
+         *     no_ack?: bool|mixed,
          *     passive?: bool|mixed,
          *     durable?: bool|mixed,
          *     exclusive?: bool|mixed,
@@ -283,6 +340,10 @@ readonly class ConnectionConfig
                 $queue['wait_timeout'] = $waitTimeout;
             }
 
+            if ($noAck !== null && ! isset($queue['no_ack'])) {
+                $queue['no_ack'] = $noAck;
+            }
+
             $queueName = $queue['name'] ?? '';
 
             $queueConfigs[$queueName] = QueueConfig::fromArray($queue);
@@ -305,11 +366,17 @@ readonly class ConnectionConfig
             rpcTimeout: ConfigHelper::getFloat($connectionConfig, 'rpc_timeout'),
             heartbeat: ConfigHelper::getInt($connectionConfig, 'heartbeat'),
             keepalive: ConfigHelper::getBool($connectionConfig, 'keepalive'),
+            keepaliveEnabled: ConfigHelper::getBool($connectionConfig, 'keepalive_enabled'),
             prefetchCount: $prefetchCount,
+            fetchSize: ConfigHelper::getInt($connectionConfig, 'fetch_size'),
             waitTimeout: $waitTimeout,
+            noAck: $noAck,
             confirmEnabled: ConfigHelper::getBool($connectionConfig, 'confirm_enabled'),
             confirmTimeout: ConfigHelper::getFloat($connectionConfig, 'confirm_timeout'),
             transactionsEnabled: ConfigHelper::getBool($connectionConfig, 'transactions_enabled'),
+            retriesEnabled: ConfigHelper::getBool($connectionConfig, 'retries_enabled'),
+            retries: ConfigHelper::getInt($connectionConfig, 'retries'),
+            retryWaitTime: ConfigHelper::getInt($connectionConfig, 'retry_wait_time'),
             ssl: isset($connectionConfig['ssl']) ? SslConfig::fromArray($connectionConfig['ssl']) : null,
             exchange: isset($connectionConfig['exchange']) ? ExchangeConfig::fromArray($connectionConfig['exchange']) : null,
             delay: isset($connectionConfig['delay']) ? DelayConfig::fromArray($connectionConfig['delay']) : null,

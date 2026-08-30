@@ -16,6 +16,8 @@ use Symfony\Component\Messenger\Transport\Receiver\QueueReceiverInterface;
 use Symfony\Component\Messenger\Transport\Serialization\SerializerInterface;
 use Throwable;
 
+use function max;
+
 class AmqpReceiver implements QueueReceiverInterface, MessageCountAwareInterface
 {
     public function __construct(
@@ -30,9 +32,9 @@ class AmqpReceiver implements QueueReceiverInterface, MessageCountAwareInterface
      * @psalm-suppress ImplementedReturnTypeMismatch
      */
     #[Override]
-    public function get(): iterable
+    public function get(int|null $fetchSize = null): iterable
     {
-        yield from $this->getFromQueues($this->connection->getQueueNames());
+        yield from $this->getFromQueues($this->connection->getQueueNames(), $fetchSize);
     }
 
     /**
@@ -43,10 +45,31 @@ class AmqpReceiver implements QueueReceiverInterface, MessageCountAwareInterface
      * @psalm-suppress ImplementedReturnTypeMismatch
      */
     #[Override]
-    public function getFromQueues(array $queueNames): iterable
+    public function getFromQueues(array $queueNames, int|null $fetchSize = null): iterable
     {
+        // Symfony 8.1+ Worker always passes $fetchSize (--fetch-size). Config is
+        // only the default when that argument is omitted (Symfony < 8.1).
+        $fetchSize ??= $this->connection->getConfig()->fetchSize;
+
+        if ($fetchSize === null) {
+            foreach ($queueNames as $queueName) {
+                yield from $this->getEnvelopes($queueName);
+            }
+
+            return;
+        }
+
+        $fetchSize = max(1, $fetchSize);
+        $remaining = $fetchSize;
+
         foreach ($queueNames as $queueName) {
-            yield from $this->getEnvelopes($queueName);
+            foreach ($this->getEnvelopes($queueName, $fetchSize) as $envelope) {
+                yield $envelope;
+
+                if (--$remaining <= 0) {
+                    return;
+                }
+            }
         }
     }
 
@@ -92,9 +115,9 @@ class AmqpReceiver implements QueueReceiverInterface, MessageCountAwareInterface
      * @throws TransportException
      * @throws Throwable
      */
-    private function getEnvelopes(string $queueName): iterable
+    private function getEnvelopes(string $queueName, int|null $fetchSize = null): iterable
     {
-        $amqpEnvelopes = $this->connection->consume($queueName);
+        $amqpEnvelopes = $this->connection->consume($queueName, $fetchSize);
 
         foreach ($amqpEnvelopes as $amqpEnvelope) {
             $body = $amqpEnvelope->getBody();
@@ -106,10 +129,21 @@ class AmqpReceiver implements QueueReceiverInterface, MessageCountAwareInterface
                     'body' => $body,
                     'headers' => $headers,
                 ]);
-            } catch (MessageDecodingFailedException $e) {
+            } catch (Throwable $e) {
+                // Symfony 8's SigningSerializer throws InvalidMessageSignatureException
+                // (not a MessageDecodingFailedException) for an unverified garbage body.
                 $amqpEnvelope->nack();
 
                 throw $e;
+            }
+
+            // Symfony 8+'s PhpSerializer wraps a decode failure in an Envelope instead of throwing.
+            $decodedMessage = $envelope->getMessage();
+
+            if ($decodedMessage instanceof MessageDecodingFailedException) {
+                $amqpEnvelope->nack();
+
+                throw $decodedMessage;
             }
 
             if (($messageId = $amqpEnvelope->getMessageId()) !== null) {
